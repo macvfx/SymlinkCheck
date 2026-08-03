@@ -67,7 +67,7 @@ Results saved to `./symlink_analysis/<folder_name>/` (or custom location):
      ANALYSIS SUMMARY
 ================================
 
-Search Path: /Users/xavier/Documents
+Search Path: /Users/you/Documents
 Total Files Cataloged: 1,245
 Video Files: 23
 Valid Symbolic Links: 12
@@ -118,8 +118,55 @@ Check your bash version:
 bash --version
 ```
 
-- **Bash 4.0+**: Use `symlink-check-v5.sh`
-- **Bash 3.2 (macOS default)**: Use `symlink-check-legacy-v5.sh`
+| Script | Needs | Colour | Use when |
+|---|---|---|---|
+| `symlink-check-v5.sh` | Bash 4.0+ | yes | You have a modern Bash (Homebrew, most Linux) |
+| `symlink-check-legacy-v5.sh` | Bash 3.2+ | yes | Stock macOS, running interactively |
+| `symlink-check-legacy-v6-no-colour.sh` | Bash 3.2+ | no | Stock macOS, redirecting into a log file |
+
+All three produce the same CSVs. The differences are environmental, not functional.
+
+### legacy vs non-legacy
+
+macOS still ships Bash **3.2** — frozen in 2007, when Bash moved to GPLv3 — so a script
+that assumes Bash 4 will not run on a stock Mac. That single constraint is what the
+`legacy` variants exist for, and the shebangs reflect it: `#!/usr/bin/env bash` picks up
+a newer Bash from your PATH, while `#!/bin/bash` deliberately takes the system one.
+
+The feature that forces the split is associative arrays (`declare -A`), added in Bash 4
+and used by `symlink-check-v5.sh` to hold broken links while it scans.
+
+Working around it is not a one-line substitution, which is why the legacy script is
+~28 lines longer:
+
+| | `symlink-check-v5.sh` | `symlink-check-legacy-v5.sh` |
+|---|---|---|
+| Broken-link store | `declare -A` in memory | temp file `.broken_symlinks.tmp` |
+| Loop input | `done < <(find …)` | `find … \| while …` |
+| Loop body runs in | the current shell | a **subshell** |
+| Running total | survives the loop | discarded — recounted afterwards from the CSV |
+
+The last row is the consequence worth knowing about. Piping into a `while` loop puts the
+loop body in a subshell, so any counter incremented inside it is gone once the loop ends.
+The legacy script compensates by recomputing the total from its own output:
+
+```bash
+broken_count=$(grep ',"BROKEN"$' "$BROKEN_LINKS_FILE" | wc -l | tr -d ' ')
+```
+
+and passes the link data itself out through the temp file. In other words, the legacy
+version routes through files everything the Bash 4 version keeps in variables.
+
+That restructure was a choice rather than a requirement — process substitution
+(`< <(…)`) works fine in Bash 3.2 — and it is the more fragile of the two designs, since
+the count now depends on the CSV's exact quoting rather than on a variable. It is correct
+as written; just be aware of the coupling if you edit the CSV format.
+
+### v5 vs v6
+
+`symlink-check-legacy-v6-no-colour.sh` is `legacy-v5` with the ANSI escape sequences
+removed. Same logic, same output files. Use it when the terminal output is being
+redirected somewhere that would otherwise fill up with escape codes.
 
 ## Common Use Cases
 
@@ -157,3 +204,34 @@ rm -rf /tmp/check
 - Full documentation: See `README.md`
 - Version history: See `EVOLUTION.md`
 - All versions available for different needs (v1-v5)
+
+## Origin, and what happened next
+
+These scripts were written to answer a narrow question before archiving a project: *are
+any of these symbolic links broken, and if so, where did the files go?* Broken links are
+easy to create and easy to miss — they survive a copy, they look fine in Finder, and the
+damage only surfaces later when the archive is restored and the media does not come back.
+
+They were also a testbed. The idea was prototyped further as a small macOS app, mostly to
+see whether the workflow was worth a GUI. That prototype is not released; it is kept as a
+reference rather than a product, which is why nothing here links to it.
+
+**The work carried on in the MHL-based apps instead.** The clearest descendant is
+**Folder Copy Compare**, which grew a *Broken Symlink Recovery* workflow: it flags broken
+links found during a comparison, scans recovery roots you nominate, ranks candidate
+replacements by confidence, and relinks only after you review them. That is a direct
+continuation of what `possible_matches.csv` does here — the same basename-matching idea,
+with the review step made explicit.
+
+A note on scope, since "handles symlinks" means different things across those apps:
+**CopyTrust**'s symlink handling is a security control — it blocks symlink-based path
+escapes during ingest and records them as a blocked-file reason, which is a different
+concern from archive hygiene. The broken-link *recovery* feature is Folder Copy Compare's.
+
+Documentation for those apps lives at [macvfx/MHL](https://github.com/macvfx/MHL).
+
+### So which should you use?
+
+These scripts are still the right tool when you want a quick, dependency-free answer on
+any Mac or Linux box, or CSVs to work through yourself. Reach for Folder Copy Compare
+when you want the fixing part handled interactively rather than by hand.
